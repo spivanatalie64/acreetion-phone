@@ -23,9 +23,10 @@ Two halves on one protocol ([`PROTOCOL.md`](PROTOCOL.md)):
 - Android app: implemented, built with Gradle on ssh-us, verified on the
   `acreetion_phone_gate` emulator (API 35) with the real desktop client â€” SMS receive/send
   with status, conversations from the SMS provider, mark read, dial, call state, hang up,
-  decline; answering from the desktop is refused with an honest error until the app is the
-  default phone app (see `PROTOCOL.md` / `android/README.md`). Debug APK only; no signing
-  key yet.
+  decline. With the default phone app role granted: answer from the desktop, real DTMF,
+  and the app's own in-call UI (incoming full-screen screen, in-call screen, DTMF pad,
+  call notification, ringtone); without the role, answering is refused with an honest
+  error (see `PROTOCOL.md` / `android/README.md`). Debug APK only; no signing key yet.
 
 ## Requirements
 
@@ -79,8 +80,9 @@ Call audio never goes to the desktop. Calls run on the phone's telephony stack â
 speakerphone. The desktop is a remote control: dial, answer, DTMF, hang up.
 
 Answering an incoming call from the desktop needs the Android app to be the default phone
-app (an `InCallService`); Android does not let ordinary apps pick up calls. The README will
-say so again when the Android milestone lands.
+app (an `InCallService`); Android does not let ordinary apps pick up calls. The app can
+request that role from its main screen and ships its own in-call UI for it; without the
+role the answer button comes back with that error.
 
 ## Tests
 
