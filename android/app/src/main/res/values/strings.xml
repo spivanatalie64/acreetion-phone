@@ -1,0 +1,22 @@
+<resources>
+    <string name="app_name">acreetion-phone</string>
+    <string name="intro">Phone side of the acreetion-phone protocol. Your desktop texts and calls through this phone, on your own LAN — no cloud.</string>
+
+    <string name="status_stopped">Server stopped</string>
+    <string name="status_running">Server running</string>
+    <string name="url_stopped">Tap Start to serve texts and calls on your LAN.</string>
+    <string name="start_server">Start server</string>
+    <string name="stop_server">Stop server</string>
+    <string name="bad_port">Port must be a number from 1 to 65535</string>
+
+    <string name="connection_title">Desktop connection</string>
+    <string name="connection_hint">In the desktop app: menu → Settings… and enter this phone\'s address, the port and the token.</string>
+    <string name="port_hint">Port</string>
+    <string name="token_label">Token</string>
+    <string name="new_token">New token</string>
+
+    <string name="permissions_title">Permissions</string>
+    <string name="grant_missing">Grant missing</string>
+
+    <string name="call_audio_note">Call audio never goes to the desktop — calls run on this phone (speakerphone). Answering a call from the desktop needs this app to be the default phone app; for now, answer on the phone.</string>
+</resources>
