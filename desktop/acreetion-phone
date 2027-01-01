@@ -1,9 +1,19 @@
 #!/usr/bin/env python3
-"""Launcher for acreetion-phone — runs straight from the source tree."""
+"""Launcher for acreetion-phone — runs from the source tree or an installed copy."""
 import os
 import sys
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+HERE = os.path.dirname(os.path.realpath(__file__))
+# Source tree: the package sits next to this script. Installed: bin/ and
+# share/acreetion-phone/ live under the same prefix.
+for candidate in (
+    HERE,
+    os.path.normpath(os.path.join(HERE, "..", "share", "acreetion-phone")),
+    "/usr/share/acreetion-phone",
+):
+    if os.path.isdir(os.path.join(candidate, "acreetion_phone")):
+        sys.path.insert(0, candidate)
+        break
 
 from acreetion_phone.app import main  # noqa: E402
 
