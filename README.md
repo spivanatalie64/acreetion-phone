@@ -34,6 +34,17 @@ Two halves on one protocol ([`PROTOCOL.md`](PROTOCOL.md)):
 
 Arch: `sudo pacman -S gtk4 libadwaita python-gobject`
 
+## Install the desktop app
+
+    make -C desktop install
+
+Installs into `~/.local` (override with `PREFIX=/usr` for a system-wide install): the
+`acreetion-phone` launcher in `$(PREFIX)/bin`, the package and `style.css` under
+`$(PREFIX)/share/acreetion-phone/`, the desktop entry in `$(PREFIX)/share/applications/`
+and the icon in the hicolor icon theme — after that it's in the application menu and
+`acreetion-phone` starts it from any terminal. `make -C desktop uninstall` removes those
+files again; `make -C desktop test` runs the test suite.
+
 ## Run it against the mock phone
 
 Terminal 1:
