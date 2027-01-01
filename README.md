@@ -26,7 +26,9 @@ Two halves on one protocol ([`PROTOCOL.md`](PROTOCOL.md)):
   decline. With the default phone app role granted: answer from the desktop, real DTMF,
   and the app's own in-call UI (incoming full-screen screen, in-call screen, DTMF pad,
   call notification, ringtone); without the role, answering is refused with an honest
-  error (see `PROTOCOL.md` / `android/README.md`). Debug APK only; no signing key yet.
+  error (see `PROTOCOL.md` / `android/README.md`). Release builds are signed with a key
+  kept on ssh-us (`android/keystore.properties` points at it; neither is in the repo) —
+  see `android/README.md` § Release build.
 
 ## Requirements
 

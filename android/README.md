@@ -44,6 +44,28 @@ Toolchain: JDK 17, Android SDK with platform 35 and build-tools 35.0.0, Gradle w
 
 The APK lands in `app/build/outputs/apk/debug/app-debug.apk`.
 
+### Release build (signed)
+
+`app/build.gradle.kts` reads an optional, gitignored `android/keystore.properties`:
+
+    storeFile=/home/natalie/android-keystores/acreetion-phone.jks
+    storePassword=…
+    keyAlias=acreetion-phone
+    keyPassword=…
+
+With it present:
+
+    ./gradlew :server-core:test :app:assembleRelease
+    # app/build/outputs/apk/release/app-release.apk
+    ~/android-sdk/build-tools/35.0.0/apksigner verify --print-certs \
+        app/build/outputs/apk/release/app-release.apk
+
+Without the properties file the release APK stays unsigned (debug builds are unaffected).
+The keystore and the properties file live only on ssh-us — `~/android-keystores/acreetion-phone.jks`
+and `android/keystore.properties` in the build checkout (0600) — never in the repo. That
+key is the app's identity for future updates: keep a backup of the `.jks` and its password;
+losing it means uninstall/reinstall on every phone that already has the app.
+
 On this setup the Gradle build runs on **ssh-us** (Arch, JDK 17, Android SDK in
 `~/android-sdk`), not on the laptop: the repo is checked out at `~/builds/acreetion-phone`
 there and `platforms;android-35` + `build-tools;35.0.0` were installed with `sdkmanager`.
