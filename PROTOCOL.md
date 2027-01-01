@@ -202,3 +202,23 @@ recovery.
 
 These are implementation notes for whoever writes the Android app, not extra protocol
 requirements. Whatever happens, the phone answers with the JSON shapes above.
+
+## As implemented by the Android app in this repo (v1)
+
+- **Conversation ids are the address itself** (`+14055550142`, URL-encoded in paths).
+- `POST /calls/<id>/answer` → `400 bad_request` ("Answer on the phone — answering from the
+  desktop needs this app to be the default phone app") unless the app is the default dialer;
+  v1 never is.
+- `POST /calls/<id>/dtmf` → `200 {"ok": true}` as a no-op (same reason: no in-call
+  connection to inject tones into).
+- `POST /calls/<id>/hangup` works for an active call and for a ringing one (decline) via
+  `TelecomManager.endCall()`.
+- Outgoing SMS: `pending` → `sent` (SENT PendingIntent result) → `delivered` (DELIVERY
+  PendingIntent result; needs carrier delivery reports), `failed` on an error result.
+- A call placed on the phone itself while the server runs appears as a Call with
+  `direction: "out"`, `state: "active"` (no address if Android didn't give us the number).
+- Missing permissions answer `502 upstream_failed` naming the permission (READ_SMS,
+  SEND_SMS, CALL_PHONE, ANSWER_PHONE_CALLS, READ_PHONE_STATE).
+- Unread counts combine the provider's unread flag (READ_SMS) with local read markers set
+  by `/read`; writes to the provider's read flag are attempted and ignored when the app
+  isn't the default SMS app.
