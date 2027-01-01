@@ -1,0 +1,1 @@
+Docs match what was verified on the emulator: the role changes answer/DTMF/hangup to the telecom Call path and brings the app's own in-call UI, without the role the v1 honest-400/no-op fallback stays. Also records the emulator-only quirk found while testing (fake modem rejects ATD with a leading +, CME ERROR 50) so the next person testing doesn't burn an hour on it.
