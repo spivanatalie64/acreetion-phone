@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Phone
+Comment=Text and call from your phone over the LAN
+Exec=acreetion-phone
+Icon=phone
+Terminal=false
+Categories=Network;Chat;Telephony;
+StartupNotify=true

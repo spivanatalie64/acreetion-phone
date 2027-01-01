@@ -1,2 +1,108 @@
 # acreetion-phone
-Desktop↔phone bridge: GTK4 app and (coming) Android app for SMS and calls over your own LAN. No cloud, no telemetry.
+
+Text and call from your phone, from the desktop, over your own LAN.
+No cloud, no telemetry, nothing leaves the network.
+
+Two halves on one protocol ([`PROTOCOL.md`](PROTOCOL.md)):
+
+- **`desktop/`** — GTK4 + libadwaita app (Python). Works today; talks to a phone running the
+  server side of the protocol.
+- **`tests/mockphone.py`** — a stand-in phone that implements the protocol with in-memory
+  data, so the desktop app can be run and tested without a phone.
+- **`android/`** — the Android app that *is* the phone side. Not written yet, tracked in the
+  issue tracker. Until it lands the desktop app only talks to the mock phone.
+
+## Status
+
+- Desktop app: implemented and verified against the mock phone — conversation list, unread
+  counts, threads, sending with delivery status, incoming SMS + desktop notification,
+  new message by number, dial pad, in-call state, DTMF, hang up, incoming call
+  answer/decline, settings with connection test, reconnect on phone restart.
+- Android app: not yet.
+
+## Requirements
+
+Arch: `sudo pacman -S gtk4 libadwaita python-gobject`
+
+## Run it against the mock phone
+
+Terminal 1:
+
+    python3 tests/mockphone.py --port 8790 --token test-token
+
+Terminal 2:
+
+    ./desktop/acreetion-phone --host 127.0.0.1 --port 8790 --token test-token
+
+Simulate something arriving:
+
+    curl -s -X POST http://127.0.0.1:8790/mock/sms \
+        -H 'Content-Type: application/json' \
+        -d '{"address":"+14055550142","name":"Ada Lovelace","body":"Are you there?"}'
+
+    curl -s -X POST http://127.0.0.1:8790/mock/incoming-call \
+        -H 'Content-Type: application/json' \
+        -d '{"address":"+14055550142","name":"Ada Lovelace"}'
+
+## Run it against your phone
+
+Once the Android app exists: turn on its server, then in the desktop app menu →
+**Settings…** and enter the phone's LAN address, port (default `8790`) and the token shown
+on the phone. Saved to `~/.config/acreetion-phone/config.json` (0600).
+
+Host, port and token can be overridden for one run with `--host`, `--port`, `--token`
+(not saved). One exception: if you open Settings… while running with overrides, the form
+is prefilled with them, and pressing **Save** writes those values to the config file.
+
+## What the desktop app does
+
+- Conversation list with unread counts, last message and time
+- Thread view with timestamps and outgoing status (sending…, sent, delivered, failed)
+- Send SMS, start a new conversation by number
+- Call from a thread (dial pad prefilled) or from the dial pad, see the call state, send
+  DTMF while the call is active, hang up
+- Incoming calls: answer or decline from the call window + a desktop notification
+- Desktop notification for incoming SMS
+- Reconnects on its own when the phone drops off; banner when unreachable
+- Settings window with a **Test connection** row that checks host/port/token without saving
+
+## What stays on the phone
+
+Call audio never goes to the desktop. Calls run on the phone's telephony stack — put it on
+speakerphone. The desktop is a remote control: dial, answer, DTMF, hang up.
+
+Answering an incoming call from the desktop needs the Android app to be the default phone
+app (an `InCallService`); Android does not let ordinary apps pick up calls. The README will
+say so again when the Android milestone lands.
+
+## Tests
+
+    python3 -m unittest discover -s tests -v
+
+- `tests/test_protocol.py` — the mock phone checked against `PROTOCOL.md` over plain HTTP
+  (auth, conversations, messages, calls, SSE events).
+- `tests/test_desktop_client.py` — `PhoneClient` against the mock phone, driving the GLib
+  main context by hand, no display needed.
+
+## Layout
+
+    PROTOCOL.md                      the wire protocol (v1)
+    desktop/
+      acreetion-phone                launcher script (run from the source tree)
+      org.acreetionos.Phone.desktop  desktop entry
+      acreetion_phone/
+        app.py                       Adw.Application, CLI, notifications, CSS
+        window.py                    conversations, thread, compose, event handling
+        callwindow.py                dial pad, incoming call, in-call controls
+        settings.py                  host/port/token + test connection
+        client.py                    HTTP + SSE client (stdlib, threads → GLib main loop)
+        config.py                    ~/.config/acreetion-phone/config.json (0600)
+        style.css                    bubbles, badges, dial pad
+    tests/
+      mockphone.py                   mock phone server + /mock/* control endpoints
+      test_protocol.py
+      test_desktop_client.py
+
+## License
+
+GPL-3.0 — see [`LICENSE`](LICENSE).
