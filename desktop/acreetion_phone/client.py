@@ -8,6 +8,11 @@ loop never blocks. Every callback is handed back with GLib.idle_add, never
 invoked on a worker thread: GTK widgets may only be touched from the main
 loop, and a network thread touching a widget is how you get random crashes
 a week later.
+
+Each scheduled callback carries the run id it was created under; once
+configure()/stop() moves on to another phone, late callbacks and late HTTP
+replies from the old run are dropped instead of being applied to the new
+phone's window.
 """
 from __future__ import annotations
 
@@ -21,6 +26,12 @@ from gi.repository import GLib
 
 DEFAULT_PORT = 8790
 
+# The event stream is read under these bounds so a broken or hostile stream
+# can't grow desktop memory without limit: one line, and all the data: lines
+# of one event together.
+MAX_EVENT_LINE = 64 * 1024
+MAX_EVENT_BYTES = 1024 * 1024
+
 
 class ApiError(Exception):
     """An error from the phone, or from trying to reach it."""
@@ -30,6 +41,30 @@ class ApiError(Exception):
         self.message = message
         self.code = code
         self.status = status
+
+
+class _StreamError(Exception):
+    """The phone sent an event stream we refuse to buffer."""
+
+
+class _SameOriginRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Follow redirects only while they stay on the configured phone.
+
+    urllib's default handler copies the Authorization header to any redirect
+    target, including another host. The bearer token is the key to the
+    phone's texts and calls; it must never reach anything but the phone the
+    user configured.
+    """
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        old = urllib.parse.urlsplit(req.full_url)
+        new = urllib.parse.urlsplit(newurl)
+        if (old.scheme, old.hostname, old.port) != (new.scheme, new.hostname, new.port):
+            raise urllib.error.HTTPError(newurl, code, "Refusing redirect to another host", headers, fp)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+_OPENER = urllib.request.build_opener(_SameOriginRedirectHandler())
 
 
 def _quote(value):
@@ -76,7 +111,7 @@ class PhoneClient:
         self._set_state("connecting", "")
         threading.Thread(
             target=self._sse_loop,
-            args=(self._stop, run_id),
+            args=(self._stop, run_id, dict(self._config)),
             name="phone-events",
             daemon=True,
         ).start()
@@ -96,38 +131,44 @@ class PhoneClient:
 
     def _set_state(self, state, detail=""):
         self._state = state
-        GLib.idle_add(self._deliver_state, state, detail)
+        GLib.idle_add(self._deliver_state, self._run_id, state, detail)
 
-    def _deliver_state(self, state, detail):
-        if self._on_state is not None:
+    def _deliver_state(self, run_id, state, detail):
+        # State queued by a run that has since been replaced must not
+        # overwrite the new phone's state.
+        if run_id == self._run_id and self._on_state is not None:
             self._on_state(state, detail)
         return False
 
     # -- event stream (SSE) ----------------------------------------------
 
-    def _sse_loop(self, stop, run_id):
+    def _sse_loop(self, stop, run_id, config):
         backoff = 1.0
         while not stop.is_set():
             response = None
             try:
                 request = urllib.request.Request(
-                    self._url("/api/v1/events"),
-                    headers=self._headers(accept="text/event-stream"),
+                    self._url(config, "/api/v1/events"),
+                    headers=self._headers(config, accept="text/event-stream"),
                 )
                 request.add_header("Cache-Control", "no-cache")
                 request.add_header("Accept-Encoding", "identity")
                 # 30 s read timeout; the phone pings every 10 s, so silence
                 # that long means the connection is dead, not idle.
-                response = urllib.request.urlopen(request, timeout=30)
+                response = _OPENER.open(request, timeout=30)
                 if run_id != self._run_id:
                     response.close()
                     return
                 self._sse_response = response
                 self._set_state("connected", "")
                 backoff = 1.0
-                self._read_events(response, stop)
+                self._read_events(response, stop, run_id)
                 if not stop.is_set():
                     self._set_state("disconnected", "The phone closed the event stream")
+            except _StreamError as exc:
+                if not stop.is_set():
+                    self._set_state("disconnected", str(exc))
+                    backoff = 5.0
             except urllib.error.HTTPError as exc:
                 if not stop.is_set():
                     if exc.code == 401:
@@ -137,7 +178,7 @@ class PhoneClient:
                         self._set_state("disconnected", f"The phone answered HTTP {exc.code}")
             except Exception as exc:
                 if not stop.is_set():
-                    self._set_state("disconnected", self._friendly_error(exc))
+                    self._set_state("disconnected", self._friendly_error(config, exc))
             finally:
                 if response is not None:
                     try:
@@ -151,18 +192,27 @@ class PhoneClient:
             stop.wait(backoff)
             backoff = min(backoff * 1.5, 5.0)
 
-    def _read_events(self, response, stop):
+    def _read_events(self, response, stop, run_id):
         event = None
         data_lines = []
-        for raw in response:
+        data_size = 0
+        while True:
+            # Bounded read: a stream that never sends a newline must not
+            # grow memory without limit.
+            raw = response.readline(MAX_EVENT_LINE + 1)
+            if not raw:
+                return
+            if len(raw) > MAX_EVENT_LINE:
+                raise _StreamError(f"The phone's event stream sent a line over {MAX_EVENT_LINE} bytes")
             if stop.is_set():
                 return
             line = raw.decode("utf-8", "replace").rstrip("\r\n")
             if line == "":
                 if data_lines:
-                    self._dispatch(event or "message", "\n".join(data_lines))
+                    self._dispatch(run_id, event or "message", "\n".join(data_lines))
                 event = None
                 data_lines = []
+                data_size = 0
             elif line.startswith(":"):
                 continue  # heartbeat
             elif line.startswith("event:"):
@@ -171,9 +221,12 @@ class PhoneClient:
                 value = line[len("data:"):]
                 if value.startswith(" "):
                     value = value[1:]
+                data_size += len(value)
+                if data_size > MAX_EVENT_BYTES:
+                    raise _StreamError(f"The phone's event stream sent an event over {MAX_EVENT_BYTES} bytes")
                 data_lines.append(value)
 
-    def _dispatch(self, event, payload):
+    def _dispatch(self, run_id, event, payload):
         if event == "hello":
             # Handshake only; state "connected" already says the same thing.
             return
@@ -181,45 +234,49 @@ class PhoneClient:
             data = json.loads(payload) if payload else {}
         except ValueError:
             return
-        GLib.idle_add(self._deliver_event, event, data)
+        GLib.idle_add(self._deliver_event, run_id, event, data)
 
-    def _deliver_event(self, event, data):
-        if self._on_event is not None:
+    def _deliver_event(self, run_id, event, data):
+        if run_id == self._run_id and self._on_event is not None:
             self._on_event(event, data)
         return False
 
     # -- HTTP requests --------------------------------------------------
 
-    def _url(self, path):
-        scheme = self._config.get("scheme") or "http"
-        host = str(self._config.get("host", "")).strip()
-        port = int(self._config.get("port") or DEFAULT_PORT)
+    def _url(self, config, path):
+        scheme = config.get("scheme") or "http"
+        host = str(config.get("host", "")).strip()
+        if ":" in host and not host.startswith("["):
+            # Bare IPv6 literal: needs brackets before :port or the URL
+            # doesn't parse.
+            host = f"[{host}]"
+        port = int(config.get("port") or DEFAULT_PORT)
         return f"{scheme}://{host}:{port}{path}"
 
-    def _headers(self, accept="application/json"):
+    def _headers(self, config, accept="application/json"):
         return {
             "Accept": accept,
-            "Authorization": "Bearer " + str(self._config.get("token", "")),
+            "Authorization": "Bearer " + str(config.get("token", "")),
         }
 
-    def _friendly_error(self, exc):
-        host = self._config.get("host", "")
-        port = self._config.get("port", DEFAULT_PORT)
+    def _friendly_error(self, config, exc):
+        host = config.get("host", "")
+        port = config.get("port", DEFAULT_PORT)
         reason = getattr(exc, "reason", None) or str(exc) or exc.__class__.__name__
         return f"Can't reach the phone at {host}:{port} ({reason})"
 
-    def _request(self, method, path, body, callback):
+    def _request(self, run_id, config, method, path, body, callback):
         try:
             data = None
-            headers = self._headers()
+            headers = self._headers(config)
             if body is not None:
                 data = json.dumps(body).encode("utf-8")
                 headers["Content-Type"] = "application/json"
             request = urllib.request.Request(
-                self._url(path), data=data, method=method, headers=headers
+                self._url(config, path), data=data, method=method, headers=headers
             )
             try:
-                with urllib.request.urlopen(request, timeout=15) as response:
+                with _OPENER.open(request, timeout=15) as response:
                     raw = response.read()
             except urllib.error.HTTPError as exc:
                 raw = b""
@@ -227,14 +284,14 @@ class PhoneClient:
                     raw = exc.read()
                 except Exception:
                     pass
-                self._deliver(callback, None, self._http_error(exc.code, raw))
+                self._deliver(run_id, callback, None, self._http_error(exc.code, raw))
                 return
             result = json.loads(raw.decode("utf-8")) if raw.strip() else {}
-            self._deliver(callback, result, None)
+            self._deliver(run_id, callback, result, None)
         except (urllib.error.URLError, OSError, TimeoutError) as exc:
-            self._deliver(callback, None, ApiError(self._friendly_error(exc), "unreachable"))
+            self._deliver(run_id, callback, None, ApiError(self._friendly_error(config, exc), "unreachable"))
         except Exception as exc:
-            self._deliver(callback, None, ApiError(str(exc) or exc.__class__.__name__))
+            self._deliver(run_id, callback, None, ApiError(str(exc) or exc.__class__.__name__))
 
     def _http_error(self, status, raw):
         code = "http_error"
@@ -251,19 +308,32 @@ class PhoneClient:
             message = "The phone rejected the token"
         return ApiError(message, code, status)
 
-    def _deliver(self, callback, result, error):
+    def _deliver(self, run_id, callback, result, error):
         if callback is None:
             return
-        GLib.idle_add(callback, result, error)
+        GLib.idle_add(self._deliver_callback, run_id, callback, result, error)
+
+    def _deliver_callback(self, run_id, callback, result, error):
+        # A reply from a run that has been superseded belongs to the old
+        # phone: drop it rather than applying it to the new one's window.
+        if run_id == self._run_id:
+            callback(result, error)
+        return False
 
     def _call(self, method, path, body=None, callback=None):
-        if not self.has_target():
+        # Snapshot the target when the request is submitted: if settings
+        # change while the worker thread is starting, an SMS or call must
+        # still go to the phone it was addressed to, with that token.
+        run_id = self._run_id
+        config = dict(self._config)
+        if not str(config.get("host", "")).strip():
             if callback is not None:
-                GLib.idle_add(callback, None, ApiError("No phone address set", "unconfigured"))
+                GLib.idle_add(self._deliver_callback, run_id, callback, None,
+                              ApiError("No phone address set", "unconfigured"))
             return
         threading.Thread(
             target=self._request,
-            args=(method, path, body, callback),
+            args=(run_id, config, method, path, body, callback),
             name="phone-request",
             daemon=True,
         ).start()

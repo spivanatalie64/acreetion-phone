@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import tempfile
 from pathlib import Path
 
 CONFIG_DIR = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "acreetion-phone"
@@ -22,31 +23,49 @@ DEFAULTS = {
 }
 
 
-def load() -> dict:
+def load() -> tuple[dict, list[str]]:
+    """Return (config, problems).
+
+    A missing file or missing keys fall back to defaults. A *saved value
+    that is invalid* is never silently substituted — it goes into
+    `problems` so the app can say so and send the user to Settings instead
+    of quietly connecting somewhere (or over clear text) they didn't ask for.
+    """
     cfg = dict(DEFAULTS)
+    problems: list[str] = []
     try:
         with open(CONFIG_FILE, "r", encoding="utf-8") as f:
             data = json.load(f)
-        if isinstance(data, dict):
-            for key in DEFAULTS:
-                if data.get(key) is not None:
-                    cfg[key] = data[key]
     except FileNotFoundError:
-        pass
-    except (OSError, ValueError):
-        # A corrupt config must not take the app down; fall back to
-        # defaults and let the settings window write a clean file.
-        pass
+        return cfg, problems
+    except (OSError, ValueError) as exc:
+        problems.append(f"the saved config could not be read ({exc})")
+        return cfg, problems
+    if not isinstance(data, dict):
+        problems.append("the saved config is not a JSON object")
+        return cfg, problems
 
-    try:
-        cfg["port"] = int(cfg["port"])
-    except (TypeError, ValueError):
-        cfg["port"] = DEFAULTS["port"]
-    if cfg.get("scheme") not in ("http", "https"):
-        cfg["scheme"] = "http"
-    cfg["host"] = str(cfg.get("host") or "").strip()
-    cfg["token"] = str(cfg.get("token") or "")
-    return cfg
+    if data.get("host") is not None:
+        cfg["host"] = str(data["host"]).strip()
+    if data.get("token") is not None:
+        cfg["token"] = str(data["token"])
+    if data.get("port") is not None:
+        raw_port = data["port"]
+        try:
+            port = int(raw_port)
+        except (TypeError, ValueError):
+            port = None
+        if port is None or not 1 <= port <= 65535:
+            problems.append(f"port {raw_port!r} is not a number from 1 to 65535")
+        else:
+            cfg["port"] = port
+    if data.get("scheme") is not None:
+        scheme = str(data["scheme"])
+        if scheme not in ("http", "https"):
+            problems.append(f"scheme {scheme!r} is not http or https")
+        else:
+            cfg["scheme"] = scheme
+    return cfg, problems
 
 
 def save(cfg: dict) -> None:
@@ -66,12 +85,21 @@ def save(cfg: dict) -> None:
         indent=2,
     ) + "\n"
 
-    # Written through a 0600 descriptor so the token is never readable by
-    # anyone else, not even for the instant between open() and chmod().
-    fd = os.open(CONFIG_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        f.write(payload)
+    # Write a 0600 temp file next to the config and rename it into place:
+    # an interrupted or failed write must leave the previous settings intact
+    # instead of truncating them away, and the token is never readable by
+    # anyone else even for an instant.
+    fd, tmp_path = tempfile.mkstemp(dir=str(CONFIG_DIR), prefix="config.", suffix=".tmp")
     try:
-        os.chmod(CONFIG_FILE, 0o600)
-    except OSError:
-        pass
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(payload)
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp_path, 0o600)
+        os.replace(tmp_path, CONFIG_FILE)
+    except BaseException:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+        raise

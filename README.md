@@ -59,7 +59,8 @@ grant the permissions and tap **Start server**. Then in the desktop app menu →
 and the token shown on the phone. Saved to `~/.config/acreetion-phone/config.json` (0600).
 
 Host, port and token can be overridden for one run with `--host`, `--port`, `--token`
-(not saved).
+(not saved). One exception: if you open Settings… while running with overrides, the form
+is prefilled with them, and pressing **Save** writes those values to the config file.
 
 ## What the desktop app does
 
