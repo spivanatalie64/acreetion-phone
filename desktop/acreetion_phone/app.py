@@ -18,7 +18,7 @@ from .window import MainWindow  # noqa: E402
 
 
 class PhoneApplication(Adw.Application):
-    def __init__(self, cfg, client):
+    def __init__(self, cfg, client, problems=None):
         # NON_UNIQUE: tests and the mock phone run alongside a real instance
         # without fighting over the D-Bus name.
         super().__init__(
@@ -27,6 +27,7 @@ class PhoneApplication(Adw.Application):
         )
         self.config = cfg
         self.client = client
+        self.problems = list(problems or [])
         self.window = None
 
     def do_startup(self):
@@ -43,7 +44,12 @@ class PhoneApplication(Adw.Application):
 
     def _present(self):
         if self.window is None:
-            self.window = MainWindow(application=self, config=self.config, client=self.client)
+            self.window = MainWindow(
+                application=self,
+                config=self.config,
+                client=self.client,
+                problems=self.problems,
+            )
         self.window.present()
 
     def notify(self, title, body):
@@ -75,16 +81,20 @@ def main(argv=None):
     parser.add_argument("--token", help="shared token (overrides the saved config for this run)")
     args = parser.parse_args(argv)
 
-    cfg = config_module.load()
+    cfg, problems = config_module.load()
     if args.host:
         cfg["host"] = args.host
     if args.port:
         cfg["port"] = args.port
     if args.token:
         cfg["token"] = args.token
+    if args.host or args.port or args.token:
+        # Overrides replace the saved values for this run, so a complaint
+        # about a saved host/port/token no longer applies.
+        problems = [p for p in problems if not p.startswith(("port ", "scheme "))]
 
     client = PhoneClient(cfg)
-    app = PhoneApplication(cfg, client)
+    app = PhoneApplication(cfg, client, problems)
     return app.run([sys.argv[0]])
 
 

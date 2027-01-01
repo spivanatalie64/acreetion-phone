@@ -19,6 +19,7 @@ class SettingsWindow(Gtk.Window):
         self.set_default_size(460, 520)
         self.config = dict(config)
         self.on_saved = on_saved
+        self._test_generation = 0
 
         toolbar = Adw.ToolbarView()
         header = Adw.HeaderBar()
@@ -72,11 +73,14 @@ class SettingsWindow(Gtk.Window):
             port = int(self.port_row.get_text().strip())
         except ValueError:
             port = 0
+        scheme = self.config.get("scheme", "http")
         return {
             "host": self.host_row.get_text().strip(),
             "port": port,
             "token": self.token_row.get_text().strip(),
-            "scheme": "http",
+            # Keep the scheme the config file already chose (e.g. https to a
+            # TLS proxy) instead of silently downgrading it to http.
+            "scheme": scheme if scheme in ("http", "https") else "http",
         }
 
     def _on_save(self, *args):
@@ -97,12 +101,18 @@ class SettingsWindow(Gtk.Window):
             self.test_row.set_subtitle("Fill in a host and a valid port first")
             return
         self.test_row.set_subtitle("Testing…")
+        self._test_generation += 1
+        generation = self._test_generation
         # One-shot client: same code path the app uses, but it never starts
         # the event stream, so it can't disturb the live connection.
         probe = PhoneClient(form)
-        probe.health(self._on_test_result)
+        probe.health(lambda result, error: self._on_test_result(generation, form, result, error))
 
-    def _on_test_result(self, result, error):
+    def _on_test_result(self, generation, form, result, error):
+        # A test that has been superseded (button pressed again, or the form
+        # edited since) must not paint its result over the current one.
+        if generation != self._test_generation or self._form_config() != form:
+            return
         if error is not None or not result:
             message = error.message if error is not None else "No answer from the phone"
             self.test_row.set_subtitle("Failed: " + message)

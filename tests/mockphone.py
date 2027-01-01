@@ -355,15 +355,17 @@ class MockHandler(BaseHTTPRequestHandler):
 
     def _handle_events(self):
         state = self.server.state
-        self.send_response(200)
-        self.send_header("Content-Type", "text/event-stream")
-        self.send_header("Cache-Control", "no-cache")
-        self.end_headers()
-
+        # Subscribe before the response headers go out: a client treats the
+        # stream as connected as soon as the headers (or hello) arrive, and
+        # anything emitted in between must not be missed.
         subscriber = queue.Queue()
         with state.lock:
             state.subscribers.append(subscriber)
         try:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Cache-Control", "no-cache")
+            self.end_headers()
             self._sse_write("hello", {
                 "protocol": 1,
                 "device": {"name": "Mock Phone", "model": "mockphone", "android": "mock"},
@@ -414,6 +416,9 @@ class MockHandler(BaseHTTPRequestHandler):
                 address = str(body.get("address") or body.get("to") or "").strip()
                 if not address:
                     self._send_error_json(400, "bad_request", "address is required")
+                    return
+                if state.active_call() is not None:
+                    self._send_error_json(400, "bad_request", "A call is already active")
                     return
                 call = state.incoming_call(address, name=body.get("name"))
                 self._send_json(200, {"call": call})
@@ -474,6 +479,11 @@ class MockHandler(BaseHTTPRequestHandler):
             if not address:
                 self._send_error_json(400, "bad_request", "to is required")
                 return
+            # One active call in v1: dialing while a call exists must not
+            # silently orphan the first one.
+            if state.active_call() is not None:
+                self._send_error_json(400, "bad_request", "A call is already active")
+                return
             self._send_json(201, {"call": state.dial(address)})
             return
 
@@ -495,8 +505,9 @@ class MockHandler(BaseHTTPRequestHandler):
                 self._send_json(200, {"call": None})
             else:  # dtmf
                 digit = str(body.get("digit") or "")
-                if not digit:
-                    self._send_error_json(400, "bad_request", "digit is required")
+                # PROTOCOL.md: exactly one character from 0-9, * or #.
+                if len(digit) != 1 or digit not in "0123456789*#":
+                    self._send_error_json(400, "bad_request", "digit must be one of 0-9 * #")
                 elif not state.dtmf(call_id, digit):
                     self._send_error_json(400, "bad_request", "No active call")
                 else:

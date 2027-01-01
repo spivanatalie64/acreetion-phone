@@ -125,11 +125,30 @@ class CallWindow(Gtk.Window):
     # -- dial page ------------------------------------------------------
 
     def show_dial(self, address=""):
+        # A call in progress owns this window: the Call button brings its
+        # controls back instead of replacing them with the dial pad.
+        if self.call is not None and self.call.get("state") != "ended":
+            self._refresh_call_page(self.call)
+            self.stack.set_visible_child_name("call")
+            self.present()
+            return
         self.call = None
         self.dial_error.set_visible(False)
         self.dial_entry.set_text(address or "")
         self.stack.set_visible_child_name("dial")
         self.present()
+
+    def clear_call_if(self, call_id):
+        """Recovery found no active call: drop a call page only if it is still
+        the call that was there when recovery started. A dial page stays put —
+        reconnecting must not hide the dial pad."""
+        if (
+            self.call is not None
+            and self.call.get("id") == call_id
+            and self.stack.get_visible_child_name() == "call"
+        ):
+            self.call = None
+            self.hide()
 
     def _on_dial_key(self, key):
         self.dial_entry.set_text(self.dial_entry.get_text() + key)
@@ -148,7 +167,14 @@ class CallWindow(Gtk.Window):
                 ("Couldn't call: " + error.message) if error else "Couldn't place the call"
             )
             return
-        self.handle_call(result.get("call"))
+        call = result.get("call") or {}
+        current = self.call
+        if current is not None:
+            if current.get("id") != call.get("id"):
+                return  # a different call is already on screen
+            if current.get("state") != "dialing":
+                return  # a call.updated event already moved this call on
+        self.handle_call(call)
 
     def _show_dial_error(self, message):
         self.dial_error.set_label(message)
@@ -159,8 +185,10 @@ class CallWindow(Gtk.Window):
     def handle_call(self, call):
         """Show/update the call page from a Call object (or clear it)."""
         if call is None or call.get("state") == "ended":
-            self.call = None
-            self.hide()
+            # An ended event for call A must not wipe out call B's screen.
+            if call is None or self.call is None or self.call.get("id") == call.get("id"):
+                self.call = None
+                self.hide()
             return
         self.call = call
         self._refresh_call_page(call)
@@ -205,22 +233,29 @@ class CallWindow(Gtk.Window):
             self.call_actions.append(button)
 
     def _on_answer(self, *args):
-        if self.call is not None:
-            self.client.answer_call(self.call["id"], self._on_call_response)
+        self._call_action(self.client.answer_call)
 
     def _on_decline(self, *args):
-        if self.call is not None:
-            self.client.hangup_call(self.call["id"], self._on_call_response)
+        self._call_action(self.client.hangup_call)
 
     def _on_hangup(self, *args):
-        if self.call is not None:
-            self.client.hangup_call(self.call["id"], self._on_call_response)
+        self._call_action(self.client.hangup_call)
 
-    def _on_call_response(self, result, error):
+    def _call_action(self, action):
+        if self.call is None:
+            return
+        call_id = self.call["id"]
+        action(call_id, lambda result, error: self._on_call_response(call_id, result, error))
+
+    def _on_call_response(self, call_id, result, error):
+        # A late reply for call A must not touch call B that is on screen now.
+        if self.call is None or self.call.get("id") != call_id:
+            return
+        if error is not None:
+            self.call_state.set_label(error.message)
+            return
         if result and "call" in result:
             self.handle_call(result.get("call"))
-        elif error is not None and self.call is not None:
-            self.call_state.set_label(error.message)
 
     def _on_call_key(self, key):
         if self.call is None:
