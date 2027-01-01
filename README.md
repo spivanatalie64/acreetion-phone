@@ -5,20 +5,27 @@ No cloud, no telemetry, nothing leaves the network.
 
 Two halves on one protocol ([`PROTOCOL.md`](PROTOCOL.md)):
 
-- **`desktop/`** — GTK4 + libadwaita app (Python). Works today; talks to a phone running the
-  server side of the protocol.
+- **`desktop/`** — GTK4 + libadwaita app (Python). Talks to a phone running the server
+  side of the protocol.
+- **`android/`** — the Android app that *is* the phone side: Ktor server, SMS via
+  `SmsManager` + the SMS provider, calls via the system dialer + `TelecomManager`, a
+  foreground service, and a small settings UI. See [`android/README.md`](android/README.md).
 - **`tests/mockphone.py`** — a stand-in phone that implements the protocol with in-memory
   data, so the desktop app can be run and tested without a phone.
-- **`android/`** — the Android app that *is* the phone side. Not written yet, tracked in the
-  issue tracker. Until it lands the desktop app only talks to the mock phone.
 
 ## Status
 
-- Desktop app: implemented and verified against the mock phone — conversation list, unread
-  counts, threads, sending with delivery status, incoming SMS + desktop notification,
-  new message by number, dial pad, in-call state, DTMF, hang up, incoming call
-  answer/decline, settings with connection test, reconnect on phone restart.
-- Android app: not yet.
+- Desktop app: implemented and verified against the mock phone and against the Android
+  app's `:server-core` — conversation list, unread counts, threads, sending with delivery
+  status, incoming SMS + desktop notification, new message by number, dial pad, in-call
+  state, DTMF, hang up, incoming call answer/decline, settings with connection test,
+  reconnect on phone restart.
+- Android app: implemented, built with Gradle on ssh-us, verified on the
+  `acreetion_phone_gate` emulator (API 35) with the real desktop client — SMS receive/send
+  with status, conversations from the SMS provider, mark read, dial, call state, hang up,
+  decline; answering from the desktop is refused with an honest error until the app is the
+  default phone app (see `PROTOCOL.md` / `android/README.md`). Debug APK only; no signing
+  key yet.
 
 ## Requirements
 
@@ -46,9 +53,10 @@ Simulate something arriving:
 
 ## Run it against your phone
 
-Once the Android app exists: turn on its server, then in the desktop app menu →
-**Settings…** and enter the phone's LAN address, port (default `8790`) and the token shown
-on the phone. Saved to `~/.config/acreetion-phone/config.json` (0600).
+Build and install the Android app (see [`android/README.md`](android/README.md)), open it,
+grant the permissions and tap **Start server**. Then in the desktop app menu →
+**Settings…** and enter the phone's LAN address (shown in the app), port (default `8790`)
+and the token shown on the phone. Saved to `~/.config/acreetion-phone/config.json` (0600).
 
 Host, port and token can be overridden for one run with `--host`, `--port`, `--token`
 (not saved).
@@ -97,6 +105,11 @@ say so again when the Android milestone lands.
         client.py                    HTTP + SSE client (stdlib, threads → GLib main loop)
         config.py                    ~/.config/acreetion-phone/config.json (0600)
         style.css                    bubbles, badges, dial pad
+    android/
+      README.md                      build, install, what v1 does/doesn't do
+      gradlew                        Gradle 8.13 wrapper (build runs on ssh-us)
+      server-core/                   Ktor protocol server + tests + DevServer (pure JVM)
+      app/                           Android app (org.acreetionos.phone)
     tests/
       mockphone.py                   mock phone server + /mock/* control endpoints
       test_protocol.py
