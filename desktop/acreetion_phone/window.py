@@ -38,7 +38,7 @@ def _display_name(conv_or_msg):
 
 
 class MainWindow(Adw.ApplicationWindow):
-    def __init__(self, application, config, client):
+    def __init__(self, application, config, client, problems=None):
         super().__init__(application=application)
         self.config = dict(config)
         self.client = client
@@ -52,16 +52,27 @@ class MainWindow(Adw.ApplicationWindow):
         self._selected_address = ""
         self._messages = {}            # conversation id -> list of message dicts
         self._bubble_meta = {}         # message id -> Gtk.Label (timestamp/status line)
+        self._drafts = {}              # conversation id -> unsent text typed in its entry
+        self._pending_updates = {}     # message id -> sms.updated that outran its message
+        self._problems = list(problems or [])
         self._call_window = None
         self._settings_window = None
-        self._after_conversations = None
         self._error_timeout = None
         self._state = "disconnected"
 
         self._build_ui()
 
         self.client.set_handlers(self._on_event, self._on_state)
-        self.client.start()
+        if self._problems:
+            # The saved settings contain values we refuse to use (never
+            # silently substituted): don't connect anywhere the user didn't
+            # configure — say what's wrong and send them to Settings.
+            self._state = "needs_fix"
+            self.banner.set_title("Saved settings need a fix: " + "; ".join(self._problems))
+            self.banner.set_button_label("Settings")
+            self.banner.set_revealed(True)
+        else:
+            self.client.start()
 
     # -- UI construction ------------------------------------------------
 
@@ -80,6 +91,12 @@ class MainWindow(Adw.ApplicationWindow):
         refresh_action = Gio.SimpleAction.new("refresh", None)
         refresh_action.connect("activate", lambda *a: self._refresh_conversations())
         self.add_action(refresh_action)
+
+        # Dial pad without needing a conversation first (an empty inbox used
+        # to leave no way to place a call from the desktop at all).
+        dial_action = Gio.SimpleAction.new("dial", None)
+        dial_action.connect("activate", lambda *a: self._get_call_window().show_dial(""))
+        self.add_action(dial_action)
 
         settings_action = Gio.SimpleAction.new("settings", None)
         settings_action.connect("activate", self._open_settings)
@@ -101,6 +118,7 @@ class MainWindow(Adw.ApplicationWindow):
         header.pack_start(new_button)
 
         menu = Gio.Menu()
+        menu.append("Dial number…", "win.dial")
         menu.append("Refresh", "win.refresh")
         menu.append("Settings…", "win.settings")
         menu_button = Gtk.MenuButton(icon_name="open-menu-symbolic", menu_model=menu)
@@ -243,7 +261,7 @@ class MainWindow(Adw.ApplicationWindow):
             self.banner.set_revealed(True)
 
     def _on_banner_button(self, *args):
-        if self._state == "unconfigured":
+        if self._state in ("unconfigured", "needs_fix"):
             self._open_settings()
         else:
             # configure() stops the old stream and starts a fresh one.
@@ -252,10 +270,13 @@ class MainWindow(Adw.ApplicationWindow):
     # -- conversations list ---------------------------------------------
 
     def _refresh_conversations(self, then=None):
-        self._after_conversations = then
-        self.client.list_conversations(self._on_conversations)
+        # The continuation rides on this request's own callback: two
+        # overlapping refreshes must not overwrite each other's continuation.
+        self.client.list_conversations(
+            lambda result, error: self._on_conversations(result, error, then)
+        )
 
-    def _on_conversations(self, result, error):
+    def _on_conversations(self, result, error, then=None):
         if error is not None or not result:
             return
         conversations = {}
@@ -268,8 +289,6 @@ class MainWindow(Adw.ApplicationWindow):
             reverse=True,
         )
         self._render_conversations()
-        then = self._after_conversations
-        self._after_conversations = None
         if then is not None:
             then()
 
@@ -358,6 +377,12 @@ class MainWindow(Adw.ApplicationWindow):
         if conv is None:
             return
         already = conv_id == self._current_conv
+        if not already:
+            # A draft belongs to the conversation it was typed in. Carrying
+            # the entry across would make Send text the wrong person.
+            if self._current_conv is not None:
+                self._drafts[self._current_conv] = self.entry.get_text()
+            self.entry.set_text(self._drafts.get(conv_id, ""))
         self._current_conv = conv_id
         self.thread_title.set_title(_display_name(conv))
         self.thread_title.set_subtitle(conv.get("address", "") if conv.get("name") else "")
@@ -403,7 +428,21 @@ class MainWindow(Adw.ApplicationWindow):
             message = error.message if error is not None else "No response from the phone"
             self._show_thread_placeholder("Couldn't load messages: " + message)
             return
-        self._messages[conv_id] = list(result.get("messages") or [])
+        loaded = list(result.get("messages") or [])
+        known = {m.get("id"): m for m in loaded if m.get("id")}
+        for msg in self._messages.get(conv_id, []):
+            # Anything that arrived over the event stream while this request
+            # was in flight is newer than the snapshot: keep it, and let its
+            # status updates win over the snapshot's older copy.
+            mid = msg.get("id")
+            if not mid:
+                continue
+            if mid in known:
+                known[mid].update(msg)
+            else:
+                loaded.append(msg)
+        loaded.sort(key=lambda m: m.get("timestamp_ms", 0))
+        self._messages[conv_id] = loaded
         self._render_thread(conv_id)
 
     def _show_thread_placeholder(self, text):
@@ -494,14 +533,20 @@ class MainWindow(Adw.ApplicationWindow):
             return
         conv_id = self._current_conv
         self.entry.set_text("")
+        self._drafts.pop(conv_id, None)
         self.client.send_message(
             conv_id, text, lambda res, err: self._on_message_sent(conv_id, text, res, err)
         )
 
     def _on_message_sent(self, conv_id, text, result, error):
         if error is not None or not result:
-            if self.entry.get_text() == "":
-                self.entry.set_text(text)  # hand the text back instead of eating it
+            if self._current_conv == conv_id:
+                # Hand the text back instead of eating it — but only into the
+                # conversation it was meant for.
+                if self.entry.get_text() == "":
+                    self.entry.set_text(text)
+            else:
+                self._drafts[conv_id] = text
             self._show_error(
                 ("Couldn't send: " + error.message) if error else "Couldn't send"
             )
@@ -518,7 +563,23 @@ class MainWindow(Adw.ApplicationWindow):
             return
         messages = self._messages.setdefault(conv_id, [])
         if any(item.get("id") == msg.get("id") for item in messages):
+            # The message already exists (event or reload): still fold in a
+            # status update that arrived before the reply did.
+            pending = self._pending_updates.pop(msg.get("id"), None)
+            if pending is not None:
+                for item in messages:
+                    if item.get("id") == msg.get("id"):
+                        item.update(pending)
+                meta = self._bubble_meta.get(msg.get("id"))
+                if meta is not None:
+                    meta.set_label(self._message_meta(pending))
             return
+        # Status events can outrun the HTTP reply that introduces the
+        # message (delivery reports are scheduled independently on the
+        # phone): fold in anything that arrived for it already.
+        pending = self._pending_updates.pop(msg.get("id"), None)
+        if pending is not None:
+            msg.update(pending)
         messages.append(msg)
         if self.content_stack.get_visible_child_name() == "thread":
             self.thread_box.append(self._bubble_row(msg))
@@ -585,9 +646,15 @@ class MainWindow(Adw.ApplicationWindow):
             if last and last.get("id") == msg.get("id"):
                 last["status"] = msg.get("status", last.get("status"))
                 self._render_conversations()
+        found = False
         for item in self._messages.get(conv_id, []):
             if item.get("id") == msg.get("id"):
                 item.update(msg)
+                found = True
+        if not found and msg.get("id"):
+            # Can arrive before the reply that introduces the message: keep
+            # it and fold it in when the bubble is appended.
+            self._pending_updates[msg.get("id")] = msg
         meta = self._bubble_meta.get(msg.get("id"))
         if meta is not None:
             meta.set_label(self._message_meta(msg))
@@ -603,14 +670,24 @@ class MainWindow(Adw.ApplicationWindow):
         self._get_call_window().show_dial(self._selected_address)
 
     def _refresh_active_call(self):
-        self.client.active_call(self._on_active_call)
+        # Remember which call (if any) the window showed when the request
+        # went out, so a null answer only clears that stale call.
+        window = self._call_window
+        previous_id = window.call.get("id") if (window is not None and window.call) else None
+        self.client.active_call(
+            lambda result, error: self._on_active_call(result, error, previous_id)
+        )
 
-    def _on_active_call(self, result, error):
+    def _on_active_call(self, result, error, previous_id=None):
         if error is not None or not result:
             return
         call = result.get("call")
         if call:
             self._get_call_window().handle_call(call)
+        elif previous_id and self._call_window is not None:
+            # A call ended while we were disconnected and its ended event was
+            # missed; recovery returning null is the only notice there is.
+            self._call_window.clear_call_if(previous_id)
 
     def _on_call_event(self, call):
         if call and call.get("state") == "ringing" and call.get("direction") == "in":
@@ -620,6 +697,9 @@ class MainWindow(Adw.ApplicationWindow):
     # -- new message ----------------------------------------------------
 
     def _on_new_message(self, *args):
+        self._open_new_message_dialog()
+
+    def _open_new_message_dialog(self, address="", body=""):
         dialog = Adw.AlertDialog()
         dialog.set_heading("New message")
         dialog.set_body("Send a text to a number.")
@@ -628,8 +708,10 @@ class MainWindow(Adw.ApplicationWindow):
         number_entry = Gtk.Entry()
         number_entry.set_placeholder_text("Phone number")
         number_entry.set_input_purpose(Gtk.InputPurpose.PHONE)
+        number_entry.set_text(address)
         text_entry = Gtk.Entry()
         text_entry.set_placeholder_text("Message")
+        text_entry.set_text(body)
         box.append(number_entry)
         box.append(text_entry)
         dialog.set_extra_child(box)
@@ -650,13 +732,18 @@ class MainWindow(Adw.ApplicationWindow):
         if not address or not body:
             self._show_error("New message needs both a number and a message")
             return
-        self.client.send_to(address, body, self._on_new_message_sent)
+        self.client.send_to(
+            address, body, lambda res, err: self._on_new_message_sent(address, body, res, err)
+        )
 
-    def _on_new_message_sent(self, result, error):
+    def _on_new_message_sent(self, address, body, result, error):
         if error is not None or not result:
             self._show_error(
                 ("Couldn't send: " + error.message) if error else "Couldn't send"
             )
+            # Hand the form back with what was typed instead of losing it
+            # (the dismissed dialog's text is gone otherwise).
+            self._open_new_message_dialog(address, body)
             return
         conv_id = result.get("conversation_id")
         if not conv_id:
@@ -700,6 +787,7 @@ class MainWindow(Adw.ApplicationWindow):
 
     def _on_settings_saved(self, new_config):
         self.config = dict(new_config)
+        self._problems = []
         self.client.configure(self.config)
 
     # -- shutdown -------------------------------------------------------

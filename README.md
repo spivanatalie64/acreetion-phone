@@ -51,7 +51,8 @@ Once the Android app exists: turn on its server, then in the desktop app menu â†
 on the phone. Saved to `~/.config/acreetion-phone/config.json` (0600).
 
 Host, port and token can be overridden for one run with `--host`, `--port`, `--token`
-(not saved).
+(not saved). One exception: if you open Settingsâ€¦ while running with overrides, the form
+is prefilled with them, and pressing **Save** writes those values to the config file.
 
 ## What the desktop app does
 
