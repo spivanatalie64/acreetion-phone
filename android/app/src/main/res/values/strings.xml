@@ -18,5 +18,22 @@
     <string name="permissions_title">Permissions</string>
     <string name="grant_missing">Grant missing</string>
 
-    <string name="call_audio_note">Call audio never goes to the desktop — calls run on this phone (speakerphone). Answering a call from the desktop needs this app to be the default phone app; for now, answer on the phone.</string>
+    <string name="role_title">Phone app role</string>
+    <string name="role_held">Default phone app ✓ — answering a call from the desktop and DTMF work, and this phone shows its own in-call screen.</string>
+    <string name="role_not_held">Not the default phone app — answering a call from the desktop is refused and DTMF does nothing. Make it the default phone app to get both, plus this app\'s own in-call screen.</string>
+    <string name="role_button_request">Make default phone app</string>
+    <string name="role_button_held">Default phone app</string>
+
+    <string name="dialer_label">Dial</string>
+    <string name="number_hint">Phone number</string>
+    <string name="backspace">⌫</string>
+    <string name="dial_call">Call</string>
+
+    <string name="answer_call">Answer</string>
+    <string name="decline_call">Decline</string>
+    <string name="hangup_call">Hang up</string>
+    <string name="keypad">Keypad</string>
+    <string name="speaker">Speaker</string>
+
+    <string name="call_audio_note">Call audio never goes to the desktop — calls run on this phone (speakerphone). Answering a call from the desktop needs this app to be the default phone app.</string>
 </resources>

@@ -2,6 +2,7 @@ package org.acreetionos.phone
 
 import android.app.Application
 import android.content.Context
+import android.telecom.InCallService
 import org.acreetionos.phone.server.EventHub
 import org.acreetionos.phone.server.PhoneBackend
 import org.acreetionos.phone.server.PhoneServer
@@ -31,6 +32,10 @@ class AppGraph private constructor(app: Application) {
     @Volatile
     var lastError: String? = null
         private set
+
+    /** Set while the system has bound PhoneInCallService (app is the default phone app). */
+    @Volatile
+    var inCallService: InCallService? = null
 
     val isRunning: Boolean get() = server != null
 
