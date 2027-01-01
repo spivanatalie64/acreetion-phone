@@ -1,0 +1,55 @@
+/* Message bubbles */
+.bubble {
+  padding: 8px 12px;
+  border-radius: 16px;
+}
+
+.bubble-in {
+  background-color: alpha(@window_fg_color, 0.10);
+}
+
+.bubble-out {
+  background-color: @accent_bg_color;
+}
+
+.bubble-out label {
+  color: @accent_fg_color;
+}
+
+.bubble-meta {
+  font-size: 0.8em;
+  opacity: 0.65;
+}
+
+.bubble-in .bubble-meta {
+  color: @window_fg_color;
+}
+
+.bubble-out .bubble-meta {
+  color: @accent_fg_color;
+  opacity: 0.8;
+}
+
+/* Unread counter in the conversation list */
+.unread-badge {
+  background-color: @accent_bg_color;
+  color: @accent_fg_color;
+  border-radius: 999px;
+  padding: 1px 7px;
+  font-size: 0.8em;
+  font-weight: bold;
+  min-width: 14px;
+}
+
+/* Dial pad — the 84x48 size itself is set in callwindow.py because GTK4
+   CSS has no min-width/min-height. */
+.keypad-button {
+  font-size: 1.15em;
+  font-weight: bold;
+  border-radius: 999px;
+}
+
+.call-state {
+  font-size: 1.05em;
+  opacity: 0.75;
+}
