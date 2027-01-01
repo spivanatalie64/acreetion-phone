@@ -1,14 +1,18 @@
 package org.acreetionos.phone
 
 import android.Manifest
+import android.app.role.RoleManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
+import android.telecom.TelecomManager
 import android.widget.Button
 import android.widget.EditText
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 
@@ -23,6 +27,10 @@ class MainActivity : AppCompatActivity() {
     private lateinit var portInput: EditText
     private lateinit var permsText: TextView
     private lateinit var grantButton: Button
+    private lateinit var roleText: TextView
+    private lateinit var roleButton: Button
+
+    private val roleLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { refresh() }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -37,6 +45,8 @@ class MainActivity : AppCompatActivity() {
         portInput = findViewById(R.id.portInput)
         permsText = findViewById(R.id.permsText)
         grantButton = findViewById(R.id.grantButton)
+        roleText = findViewById(R.id.roleText)
+        roleButton = findViewById(R.id.roleButton)
 
         toggleButton.setOnClickListener { toggleServer() }
         regenButton.setOnClickListener {
@@ -44,6 +54,7 @@ class MainActivity : AppCompatActivity() {
             refresh()
         }
         grantButton.setOnClickListener { requestMissingPermissions() }
+        roleButton.setOnClickListener { requestDialerRole() }
     }
 
     override fun onResume() {
@@ -62,6 +73,34 @@ class MainActivity : AppCompatActivity() {
         regenButton.isEnabled = !running
         permsText.text = permissionSummary()
         grantButton.isEnabled = missingPermissions().isNotEmpty()
+        val dialer = isDefaultDialer()
+        roleText.text = getString(if (dialer) R.string.role_held else R.string.role_not_held)
+        roleButton.isEnabled = !dialer
+        roleButton.text = getString(if (dialer) R.string.role_button_held else R.string.role_button_request)
+    }
+
+    private fun isDefaultDialer(): Boolean = try {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            getSystemService(RoleManager::class.java)?.isRoleHeld(RoleManager.ROLE_DIALER) == true
+        } else {
+            getSystemService(TelecomManager::class.java)?.defaultDialerPackage == packageName
+        }
+    } catch (e: Exception) {
+        false
+    }
+
+    private fun requestDialerRole() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val roleManager = getSystemService(RoleManager::class.java)
+            if (roleManager != null && roleManager.isRoleAvailable(RoleManager.ROLE_DIALER) &&
+                !roleManager.isRoleHeld(RoleManager.ROLE_DIALER)
+            ) {
+                roleLauncher.launch(roleManager.createRequestRoleIntent(RoleManager.ROLE_DIALER))
+            }
+        } else {
+            // Android 8–9: no RoleManager; default apps live in Settings.
+            startActivity(Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS))
+        }
     }
 
     private fun toggleServer() {

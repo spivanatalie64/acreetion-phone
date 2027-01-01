@@ -17,11 +17,21 @@ events to the desktop app.
     the desktop live in a small SQLite store (`LocalStore`) because a non-default SMS app
     can't write into the system provider; read markers there do the same job for unread
     counts.
-  - `CallController` — `ACTION_CALL` to dial (CALL_PHONE), `PhoneStateListener` for call
-    state (READ_PHONE_STATE; caller number needs READ_CALL_LOG), `TelecomManager.endCall()`
-    to hang up or decline (ANSWER_PHONE_CALLS).
+  - `CallController` — dial via `TelecomManager.placeCall` (CALL_PHONE). With the default
+    phone app role held it tracks calls from the telecom `Call` objects (via
+    `PhoneInCallService`) and answers / sends DTMF / disconnects through the `Call`; without
+    the role it falls back to `PhoneStateListener` (READ_PHONE_STATE; caller number needs
+    READ_CALL_LOG) and `TelecomManager.endCall()` (ANSWER_PHONE_CALLS).
+  - `PhoneInCallService` — the `InCallService` for the default phone app role: call
+    tracking, call notification (`CATEGORY_CALL`, full-screen intent for ringing, ongoing
+    while in call) and ringtone.
+  - `InCallActivity` — this app's in-call UI (shown instead of the system dialer's when the
+    app holds the role): full-screen incoming screen (Answer / Decline), in-call screen
+    (Hang up, speaker toggle, DTMF pad).
+  - `DialerActivity` — `ACTION_DIAL` target: number pad → Call (also the intent-filter the
+    role qualification looks for).
   - `PhoneService` — foreground service (`dataSync`) owning the server and the listener.
-  - `MainActivity` — start/stop, LAN URL, token, port, permission status.
+  - `MainActivity` — start/stop, LAN URL, token, port, permission status, phone app role.
 
 ## Build
 
@@ -57,20 +67,47 @@ That's the real server code with `FakeBackend` plus dev-only `/mock/sms` and
 Open the app, tap **Start server**, then in the desktop app menu → Settings… enter the
 phone's LAN address (shown in the app), the port and the token.
 
-## What v1 does and does not do
+## Default phone app role (optional, recommended)
+
+Android only lets the **default phone app** (`InCallService`) pick up a call or inject
+DTMF. The app can hold that role: MainActivity has a "Phone app role" card with a
+**Make default phone app** button (`RoleManager.ROLE_DIALER` on Android 10+; on 8–9 a link
+to the system default-apps settings). From adb:
+
+    adb shell cmd role add-role-holder android.app.role.DIALER org.acreetionos.phone
+
+With the role held:
+
+- `POST /calls/<id>/answer` answers the call (`Call.answer`) → `call.updated active`.
+- `POST /calls/<id>/dtmf` plays the tone through the in-call connection
+  (`playDtmfTone` / `stopDtmfTone`).
+- Calls are tracked from the telecom `Call` objects: number, direction, states ringing /
+  dialing / active / held / ended; hang up and decline are `Call.disconnect()`.
+- The phone gets its own in-call UI, which a default dialer has to provide: full-screen
+  incoming screen (Answer / Decline), in-call screen (Hang up, speaker toggle, DTMF pad),
+  a call notification (`CATEGORY_CALL`, full-screen intent for incoming, ongoing while in
+  call) and a ringtone. `DialerActivity` handles `ACTION_DIAL` (dial pad → Call).
+
+Without the role (v1 behaviour, unchanged):
+
+- `answer` → `400 bad_request` ("Answer on the phone — answering from the desktop needs
+  this app to be the default phone app").
+- `dtmf` → `200 {"ok": true}` as a logged no-op.
+- Call state from `PhoneStateListener`; hang up / decline via `TelecomManager.endCall()`;
+  the system dialer's own in-call UI shows on the phone.
+
+## Known limits
 
 - Conversation id is the address itself (stable, as PROTOCOL.md requires).
 - Sending: status goes pending → sent (SENT PendingIntent result) → delivered (DELIVERY
   PendingIntent result, if the carrier sends delivery reports; the emulator's fake network
   does not).
-- Answering an incoming call from the desktop is **refused** with a 400 saying it needs the
-  default phone app: Android only lets the default dialer (`InCallService`) pick up calls.
-  Decline/hang up works (`endCall()`), and so does dialling + call-state tracking.
-- DTMF is a logged no-op (no in-call connection unless the app is the default phone app).
 - Not the default SMS app: reads the provider with READ_SMS, writes only its own store.
   Unread counts combine the provider's unread flag with local read markers.
-- Not the default phone app either: calls go through the system dialer, so the in-call UI
-  on the phone is the system one.
+- No video calls, conference calls, call waiting, bluetooth route picker, dual-SIM
+  selection or call log UI. Speaker toggle uses `InCallService.setAudioRoute`.
+- Emulator quirk for testing: the emulator's fake modem rejects `ATD` numbers containing a
+  `+` (`+CME ERROR: 50`, "incorrect parameters") — dial digit-only numbers on the emulator.
 
 ## Verified
 
@@ -83,3 +120,9 @@ phone's LAN address (shown in the app), the port and the token.
   `adb emu gsm call` → `call.incoming` with the number → answer refused → accept on phone
   → active → cancel → ended; dial from desktop → active → hang up; decline ringing call.
   All checks passed.
+- Same emulator with `ROLE_DIALER` granted: dial from desktop → dialing → active → hang up
+  → ended; incoming call → `call.incoming` with number → answer from the desktop → active
+  → DTMF played (logcat) → hang up → ended; decline from desktop; role removed → answer
+  refused with the honest 400 again, decline still works; fallback dial → active → hang up
+  works. Screenshot-checked: lock-screen incoming (Answer / Decline), in-call (Hang up,
+  Keypad, Speaker), DTMF pad; `ACTION_DIAL` opens the dialer with the number prefilled.
