@@ -102,6 +102,10 @@ role the answer button comes back with that error.
 
     python3 -m unittest discover -s tests -v
 
+CI (`.github/workflows/tests.yml`, GitHub-hosted free runners) runs that suite and
+`./gradlew :server-core:test :app:assembleDebug` on every pull request and on pushes to
+`main`. The release APK is still built on ssh-us — the signing key never goes to CI.
+
 - `tests/test_protocol.py` — the mock phone checked against `PROTOCOL.md` over plain HTTP
   (auth, conversations, messages, calls, SSE events).
 - `tests/test_desktop_client.py` — `PhoneClient` against the mock phone, driving the GLib
